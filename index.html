@@ -1,0 +1,912 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Smart Garden Watering — IoT POC 3D Model</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:#0b1020; font-family: 'Segoe UI', Arial, sans-serif; color:#fff; }
+  #info {
+    position:absolute; top:14px; left:14px; z-index:10;
+    background:rgba(10,16,32,0.85); padding:14px 18px; border-radius:10px;
+    border:1px solid #2a4d8f; max-width:320px; line-height:1.5;
+  }
+  #info h1 { margin:0 0 6px 0; font-size:18px; color:#7fdfff; }
+  #info p { margin:2px 0; font-size:12px; color:#cfd8e3; }
+  #info .key { color:#ffd76b; font-weight:600; }
+  #legend {
+    position:absolute; bottom:14px; left:14px; z-index:10;
+    background:rgba(10,16,32,0.85); padding:12px 16px; border-radius:10px;
+    border:1px solid #2a4d8f; font-size:12px;
+  }
+  #legend .row { display:flex; align-items:center; margin:4px 0; }
+  #legend .dot { width:12px; height:12px; border-radius:50%; margin-right:8px; }
+  #status {
+    position:absolute; top:14px; right:14px; z-index:10;
+    background:rgba(10,16,32,0.85); padding:12px 16px; border-radius:10px;
+    border:1px solid #2a4d8f; font-size:13px; min-width:220px;
+  }
+  #status .stat { display:flex; justify-content:space-between; margin:5px 0; }
+  #status .val { color:#7fdfff; font-weight:600; font-family: 'Consolas', monospace; }
+  #status button {
+    margin-top:8px; width:100%; padding:6px; background:#2a4d8f; color:#fff;
+    border:1px solid #4a7dcf; border-radius:6px; cursor:pointer; font-size:12px;
+  }
+  #status button:hover { background:#3a6ed1; }
+  #status button.active { background:#7a3a3a; border-color:#cf6a6a; }
+  .label {
+    color:#fff; background:rgba(0,0,0,0.7); padding:3px 8px; border-radius:6px;
+    font-size:11px; border:1px solid #3a6ed1; white-space:nowrap;
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+
+<div id="info">
+  <h1>Smart Garden Watering — IoT POC</h1>
+  <p><span class="key">Mouse Drag:</span> Rotate scene</p>
+  <p><span class="key">Scroll:</span> Zoom in/out</p>
+  <p><span class="key">Right Click + Drag:</span> Pan</p>
+  <p style="margin-top:8px; color:#7fff7f; border-top:1px solid #2a4d8f; padding-top:6px;">
+    <b>Auto-watering logic:</b><br/>
+    • Moisture &lt; <b>20%</b> → pump <b>ON</b><br/>
+    • Moisture ≥ <b>45%</b> → pump <b>OFF</b><br/>
+    • Rain detected → pump <b>OFF</b>
+  </p>
+</div>
+
+<div id="status">
+  <div style="font-weight:600; color:#7fdfff; margin-bottom:6px;">Live Sensor Data</div>
+  <div class="stat"><span>Soil Moisture:</span><span class="val" id="moisture">—</span></div>
+  <div class="stat"><span>Temperature:</span><span class="val" id="temp">—</span></div>
+  <div class="stat"><span>Humidity:</span><span class="val" id="humidity">—</span></div>
+  <div class="stat"><span>Rain Detected:</span><span class="val" id="rain">—</span></div>
+  <div class="stat"><span>Pump State:</span><span class="val" id="pump">—</span></div>
+  <button id="rainBtn">🌧️ Simulate Rain</button>
+</div>
+
+<div id="legend">
+  <div style="font-weight:600; color:#7fdfff; margin-bottom:6px;">Components</div>
+  <div class="row"><div class="dot" style="background:#2a7a2a"></div>ESP32 Microcontroller</div>
+  <div class="row"><div class="dot" style="background:#c88a3a"></div>Soil Moisture Sensor</div>
+  <div class="row"><div class="dot" style="background:#3a6ed1"></div>Water Pump + Reservoir</div>
+  <div class="row"><div class="dot" style="background:#d14444"></div>Relay Module</div>
+  <div class="row"><div class="dot" style="background:#9b59b6"></div>DHT11 (Temp/Humidity)</div>
+  <div class="row"><div class="dot" style="background:#7fdfff"></div>Rain Sensor</div>
+  <div class="row"><div class="dot" style="background:#e0f7ff"></div>Mist Spray Nozzle</div>
+  <div class="row"><div class="dot" style="background:#00ffff"></div>Spray Coverage Radius</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+// ====== SCENE SETUP ======
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1020);
+scene.fog = new THREE.Fog(0x0b1020, 25, 60);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth/window.innerHeight, 0.1, 200);
+camera.position.set(14, 11, 16);
+
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// Label renderer
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(window.innerWidth, window.innerHeight);
+labelRenderer.domElement.style.position = 'absolute';
+labelRenderer.domElement.style.top = '0';
+labelRenderer.domElement.style.pointerEvents = 'none';
+document.body.appendChild(labelRenderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 6;
+controls.maxDistance = 40;
+controls.maxPolarAngle = Math.PI / 2.1;
+
+// ====== LIGHTING ======
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const sun = new THREE.DirectionalLight(0xfff2cc, 0.9);
+sun.position.set(15, 20, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -20;
+sun.shadow.camera.right = 20;
+sun.shadow.camera.top = 20;
+sun.shadow.camera.bottom = -20;
+scene.add(sun);
+
+const fillLight = new THREE.DirectionalLight(0x7faaff, 0.3);
+fillLight.position.set(-10, 8, -10);
+scene.add(fillLight);
+
+// ====== GROUND (Garden Soil) ======
+const groundGeo = new THREE.PlaneGeometry(30, 20);
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x3d2817, roughness: 0.95 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Grass strip
+const grassGeo = new THREE.PlaneGeometry(30, 20);
+const grassMat = new THREE.MeshStandardMaterial({ color: 0x2d5a2d, roughness: 1 });
+const grass = new THREE.Mesh(grassGeo, grassMat);
+grass.rotation.x = -Math.PI/2;
+grass.position.y = 0.01;
+grass.position.z = -6;
+grass.scale.set(1, 0.55, 1);
+grass.receiveShadow = true;
+scene.add(grass);
+
+// Grid lines for "neat pattern"
+const grid = new THREE.GridHelper(30, 30, 0x2a4d8f, 0x1a2d5f);
+grid.position.y = 0.02;
+scene.add(grid);
+
+// ====== HELPER: Add label ======
+function addLabel(obj, text, color = '#7fdfff', offsetY = 1.4) {
+  const div = document.createElement('div');
+  div.className = 'label';
+  div.textContent = text;
+  div.style.borderColor = color;
+  const label = new CSS2DObject(div);
+  label.position.set(0, offsetY, 0);
+  obj.add(label);
+  return label;
+}
+
+// ====== ESP32 BOARD ======
+const esp32 = new THREE.Group();
+const boardGeo = new THREE.BoxGeometry(2.4, 0.15, 1.4);
+const boardMat = new THREE.MeshStandardMaterial({ color: 0x1a4a1a, roughness: 0.7 });
+const board = new THREE.Mesh(boardGeo, boardMat);
+board.castShadow = true;
+esp32.add(board);
+
+// ESP32 chip (metal shield)
+const chipGeo = new THREE.BoxGeometry(1.2, 0.18, 0.9);
+const chipMat = new THREE.MeshStandardMaterial({ color: 0x8a8a8a, metalness: 0.8, roughness: 0.3 });
+const chip = new THREE.Mesh(chipGeo, chipMat);
+chip.position.set(-0.3, 0.16, 0);
+chip.castShadow = true;
+esp32.add(chip);
+
+// USB port
+const usbGeo = new THREE.BoxGeometry(0.4, 0.2, 0.5);
+const usbMat = new THREE.MeshStandardMaterial({ color: 0xc0c0c0, metalness: 0.9, roughness: 0.2 });
+const usb = new THREE.Mesh(usbGeo, usbMat);
+usb.position.set(1.15, 0.15, 0);
+esp32.add(usb);
+
+// Power LED (animated)
+const ledGeo = new THREE.SphereGeometry(0.08, 16, 16);
+const ledMat = new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: 0xff2222, emissiveIntensity: 1 });
+const led = new THREE.Mesh(ledGeo, ledMat);
+led.position.set(0.6, 0.2, 0.5);
+esp32.add(led);
+
+// Pin headers (two strips)
+for (let side of [-0.6, 0.6]) {
+  for (let i=-5; i<=5; i++) {
+    const pinGeo = new THREE.BoxGeometry(0.08, 0.18, 0.08);
+    const pinMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+    const pin = new THREE.Mesh(pinGeo, pinMat);
+    pin.position.set(i*0.18, 0.16, side);
+    esp32.add(pin);
+  }
+}
+
+esp32.position.set(0, 0.5, 0);
+scene.add(esp32);
+addLabel(esp32, 'ESP32 — Microcontroller', '#7fff7f', 1.1);
+
+// Stand for ESP32
+const standGeo = new THREE.BoxGeometry(2.6, 0.4, 1.6);
+const standMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a });
+const stand = new THREE.Mesh(standGeo, standMat);
+stand.position.set(0, 0.2, 0);
+stand.castShadow = true;
+stand.receiveShadow = true;
+scene.add(stand);
+
+// ====== RELAY MODULE ======
+const relay = new THREE.Group();
+const relayBaseGeo = new THREE.BoxGeometry(1.6, 0.2, 1.2);
+const relayBaseMat = new THREE.MeshStandardMaterial({ color: 0x0a3a7a, roughness: 0.6 });
+const relayBase = new THREE.Mesh(relayBaseGeo, relayBaseMat);
+relayBase.castShadow = true;
+relay.add(relayBase);
+
+// Blue relay block
+const relayBlockGeo = new THREE.BoxGeometry(0.7, 0.7, 0.9);
+const relayBlockMat = new THREE.MeshStandardMaterial({ color: 0x2255cc, roughness: 0.4 });
+const relayBlock = new THREE.Mesh(relayBlockGeo, relayBlockMat);
+relayBlock.position.set(-0.3, 0.45, 0);
+relayBlock.castShadow = true;
+relay.add(relayBlock);
+
+// Relay LED
+const relayLedGeo = new THREE.SphereGeometry(0.07, 12, 12);
+const relayLedMat = new THREE.MeshStandardMaterial({ color: 0x44ff44, emissive: 0x44ff44, emissiveIntensity: 0.3 });
+const relayLed = new THREE.Mesh(relayLedGeo, relayLedMat);
+relayLed.position.set(0.5, 0.18, 0.4);
+relay.add(relayLed);
+
+relay.position.set(-4, 0.7, 0);
+scene.add(relay);
+addLabel(relay, 'Relay Module', '#ff7f7f', 1.2);
+
+// Relay stand
+const rStand = new THREE.Mesh(standGeo, standMat);
+rStand.scale.set(0.7, 1, 0.85);
+rStand.position.set(-4, 0.2, 0);
+scene.add(rStand);
+
+// ====== WATER PUMP + RESERVOIR ======
+// Reservoir (water tank)
+const tankGeo = new THREE.CylinderGeometry(1.5, 1.5, 2.6, 32);
+const tankMat = new THREE.MeshStandardMaterial({ color: 0x88ccff, transparent: true, opacity: 0.45, roughness: 0.1, metalness: 0.3 });
+const tank = new THREE.Mesh(tankGeo, tankMat);
+tank.position.set(-8, 1.3, -2.5);
+tank.castShadow = true;
+scene.add(tank);
+
+// Water inside
+const waterGeo = new THREE.CylinderGeometry(1.45, 1.45, 2.0, 32);
+const waterMat = new THREE.MeshStandardMaterial({ color: 0x3a8fd1, transparent: true, opacity: 0.75 });
+const water = new THREE.Mesh(waterGeo, waterMat);
+water.position.set(-8, 1.0, -2.5);
+scene.add(water);
+
+// Tank rim
+const rimGeo = new THREE.TorusGeometry(1.5, 0.08, 8, 32);
+const rimMat = new THREE.MeshStandardMaterial({ color: 0x444444, metalness: 0.7 });
+const rim = new THREE.Mesh(rimGeo, rimMat);
+rim.rotation.x = Math.PI/2;
+rim.position.set(-8, 2.6, -2.5);
+scene.add(rim);
+
+addLabel(tank, 'Water Reservoir', '#7fbfff', 2.0);
+
+// Water pump (cylindrical motor on top of tank)
+const pumpGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.9, 24);
+const pumpMat = new THREE.MeshStandardMaterial({ color: 0x222222, metalness: 0.6, roughness: 0.3 });
+const pump = new THREE.Mesh(pumpGeo, pumpMat);
+pump.position.set(-8, 0.5, -2.5);
+pump.castShadow = true;
+scene.add(pump);
+
+// Pump label band
+const bandGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.15, 24);
+const bandMat = new THREE.MeshStandardMaterial({ color: 0xd14444 });
+const band = new THREE.Mesh(bandGeo, bandMat);
+band.position.set(-8, 0.5, -2.5);
+scene.add(band);
+addLabel(pump, 'Water Pump (12V DC)', '#7fbfff', 1.0);
+
+// ====== WATER PIPE (Tank -> Plants) ======
+// Vertical pipe from pump
+const pipeMat = new THREE.MeshStandardMaterial({ color: 0xe0e0e0, metalness: 0.3, roughness: 0.4 });
+const pipe1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.8, 16), pipeMat);
+pipe1.position.set(-8, 0.9, -2.5);
+scene.add(pipe1);
+
+// Horizontal main pipe
+const pipeMain = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 12, 16), pipeMat);
+pipeMain.rotation.z = Math.PI/2;
+pipeMain.position.set(-2, 1.3, -2.5);
+scene.add(pipeMain);
+
+// Elbow at junction
+const elbow1 = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 12), pipeMat);
+elbow1.position.set(-8, 1.3, -2.5);
+scene.add(elbow1);
+
+// Drop pipes to each plant
+const plantPositions = [
+  { x: -5, z: -4 },
+  { x: -2, z: -4 },
+  { x:  1, z: -4 },
+  { x:  4, z: -4 }
+];
+
+const dropletGroups = [];
+const mistNozzles = [];        // track sprayer heads for auto-rotation
+const radiusIndicators = [];   // ground rings showing spray coverage
+
+plantPositions.forEach((p, i) => {
+  // T-junction sphere
+  const t = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 12), pipeMat);
+  t.position.set(p.x, 1.3, -2.5);
+  scene.add(t);
+
+  // Drop pipe Z direction
+  const dropZ = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 12), pipeMat);
+  dropZ.rotation.x = Math.PI/2;
+  dropZ.position.set(p.x, 1.3, -3.25);
+  scene.add(dropZ);
+
+  // Vertical drop
+  const dropV = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.6, 12), pipeMat);
+  dropV.position.set(p.x, 1.0, p.z);
+  scene.add(dropV);
+
+  // ====== MIST SPRAY NOZZLE (bigger, clearly visible, auto-rotating) ======
+  const mistGroup = new THREE.Group();
+
+  // (1) Top cap / connector to drop pipe
+  const topCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.10, 0.14, 0.10, 20),
+    new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.9, roughness: 0.2 })
+  );
+  topCap.position.y = 0.28;
+  mistGroup.add(topCap);
+
+  // (2) Main nozzle body — bigger, brighter chrome
+  const nozzleBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.22, 0.30, 24),
+    new THREE.MeshStandardMaterial({ color: 0xdddddd, metalness: 0.95, roughness: 0.15 })
+  );
+  nozzleBody.position.y = 0.10;
+  mistGroup.add(nozzleBody);
+
+  // (3) Brass middle band (decorative + visible)
+  const brassBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.24, 0.24, 0.08, 24),
+    new THREE.MeshStandardMaterial({ color: 0xe4b04a, metalness: 0.95, roughness: 0.15, emissive: 0x3a2a00, emissiveIntensity: 0.3 })
+  );
+  brassBand.position.y = -0.05;
+  mistGroup.add(brassBand);
+
+  // (4) Spray disc — wide flat disc where mist comes out
+  const sprayDisc = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.20, 0.10, 24),
+    new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.8, roughness: 0.4 })
+  );
+  sprayDisc.position.y = -0.14;
+  mistGroup.add(sprayDisc);
+
+  // (5) Outer brass ring at bottom edge
+  const brassRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.26, 0.025, 12, 28),
+    new THREE.MeshStandardMaterial({ color: 0xe4b04a, metalness: 0.95, roughness: 0.15 })
+  );
+  brassRing.rotation.x = Math.PI / 2;
+  brassRing.position.y = -0.19;
+  mistGroup.add(brassRing);
+
+  // (6) Spray holes around the disc (visible darker dots)
+  const holesGroup = new THREE.Group();
+  for (let h = 0; h < 8; h++) {
+    const hole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.022, 0.022, 0.04, 8),
+      new THREE.MeshStandardMaterial({ color: 0x111111 })
+    );
+    const ang = (h / 8) * Math.PI * 2;
+    hole.position.set(Math.cos(ang) * 0.18, -0.20, Math.sin(ang) * 0.18);
+    holesGroup.add(hole);
+  }
+  mistGroup.add(holesGroup);
+
+  // (7) Small accent LED on side (so user can see rotation easily)
+  const accentLed = new THREE.Mesh(
+    new THREE.SphereGeometry(0.04, 12, 12),
+    new THREE.MeshStandardMaterial({ color: 0x44ff44, emissive: 0x44ff44, emissiveIntensity: 1.0 })
+  );
+  accentLed.position.set(0.24, 0.10, 0);
+  mistGroup.add(accentLed);
+
+  // Position nozzle higher and store for animation
+  mistGroup.position.set(p.x, 0.95, p.z);
+  scene.add(mistGroup);
+  mistNozzles.push(mistGroup);
+
+  // ====== SPRAY COVERAGE RADIUS (ring on ground showing spray area) ======
+  const SPRAY_RADIUS = 1.2;
+  // Filled translucent disc
+  const radiusDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(SPRAY_RADIUS, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0x00ddff,
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  radiusDisc.rotation.x = -Math.PI / 2;
+  radiusDisc.position.set(p.x, 0.05, p.z);
+  scene.add(radiusDisc);
+  // Outer ring outline (brighter)
+  const radiusRing = new THREE.Mesh(
+    new THREE.RingGeometry(SPRAY_RADIUS - 0.04, SPRAY_RADIUS, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0x00ffff,
+      transparent: true,
+      opacity: 0.7,
+      side: THREE.DoubleSide
+    })
+  );
+  radiusRing.rotation.x = -Math.PI / 2;
+  radiusRing.position.set(p.x, 0.06, p.z);
+  scene.add(radiusRing);
+  // Track for animation (pulse when pump ON)
+  radiusIndicators.push({ mesh: radiusDisc, baseOpacity: 0.18 });
+  radiusIndicators.push({ mesh: radiusRing, baseOpacity: 0.7 });
+
+  // ====== PLANT ======
+  // Pot
+  const potGeo = new THREE.CylinderGeometry(0.5, 0.4, 0.6, 16);
+  const potMat = new THREE.MeshStandardMaterial({ color: 0x8b4513, roughness: 0.8 });
+  const pot = new THREE.Mesh(potGeo, potMat);
+  pot.position.set(p.x, 0.3, p.z);
+  pot.castShadow = true;
+  scene.add(pot);
+
+  // Soil inside pot
+  const soilGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.1, 16);
+  const soilMat = new THREE.MeshStandardMaterial({ color: 0x3a2410, roughness: 0.95 });
+  const soil = new THREE.Mesh(soilGeo, soilMat);
+  soil.position.set(p.x, 0.55, p.z);
+  scene.add(soil);
+
+  // Stem
+  const stemGeo = new THREE.CylinderGeometry(0.04, 0.05, 0.5, 8);
+  const stemMat = new THREE.MeshStandardMaterial({ color: 0x4a6a2a });
+  const stem = new THREE.Mesh(stemGeo, stemMat);
+  stem.position.set(p.x, 0.85, p.z);
+  scene.add(stem);
+
+  // Leaves (3 spheres)
+  for (let j=0; j<3; j++) {
+    const leafGeo = new THREE.SphereGeometry(0.18, 12, 12);
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2d7a2d, roughness: 0.7 });
+    const leaf = new THREE.Mesh(leafGeo, leafMat);
+    const ang = (j / 3) * Math.PI * 2;
+    leaf.position.set(p.x + Math.cos(ang)*0.15, 1.1 + j*0.08, p.z + Math.sin(ang)*0.15);
+    leaf.castShadow = true;
+    scene.add(leaf);
+  }
+
+  // ====== ANIMATED MIST + WATER SPRAY ======
+  const sprayItems = [];
+
+  // (A) Translucent spray CONE — WIDER radius for visible spread
+  const coneGeo = new THREE.ConeGeometry(1.10, 1.10, 28, 1, true);
+  const coneMat = new THREE.MeshBasicMaterial({
+    color: 0xb8e8ff,
+    transparent: true,
+    opacity: 0.22,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const sprayCone = new THREE.Mesh(coneGeo, coneMat);
+  sprayCone.rotation.x = Math.PI;
+  sprayCone.position.set(p.x, 0.20, p.z);
+  sprayCone.visible = false;
+  scene.add(sprayCone);
+  sprayItems.push({ type: 'cone', mesh: sprayCone });
+
+  // Inner brighter cone — also wider
+  const innerCone = new THREE.Mesh(
+    new THREE.ConeGeometry(0.70, 1.00, 22, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.30,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  innerCone.rotation.x = Math.PI;
+  innerCone.position.set(p.x, 0.25, p.z);
+  innerCone.visible = false;
+  scene.add(innerCone);
+  sprayItems.push({ type: 'cone', mesh: innerCone });
+
+  // (B) MIST particles — WIDER radial spread
+  const MIST_COUNT = 110;
+  for (let k = 0; k < MIST_COUNT; k++) {
+    const size = 0.05 + Math.random() * 0.06;
+    const particleGeo = new THREE.SphereGeometry(size, 8, 8);
+    const particleMat = new THREE.MeshBasicMaterial({
+      color: 0xdff5ff,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false
+    });
+    const particle = new THREE.Mesh(particleGeo, particleMat);
+    const ang = Math.random() * Math.PI * 2;
+    const radialSpeed = 0.85 + Math.random() * 0.55;   // 2x wider spread
+    const downSpeed = 0.55 + Math.random() * 0.35;
+    particle.userData = {
+      kind: 'mist',
+      ang,
+      radialSpeed,
+      downSpeed,
+      progress: Math.random(),
+      plantX: p.x,
+      plantZ: p.z,
+      startY: 0.80,
+      maxLife: 0.9 + Math.random() * 0.3
+    };
+    particle.visible = false;
+    scene.add(particle);
+    sprayItems.push({ type: 'particle', mesh: particle });
+  }
+
+  // (C) WATER DROPLETS — also wider spread
+  const WATER_COUNT = 30;
+  for (let k = 0; k < WATER_COUNT; k++) {
+    const size = 0.07 + Math.random() * 0.04;
+    const dropGeo = new THREE.SphereGeometry(size, 10, 10);
+    const dropMat = new THREE.MeshStandardMaterial({
+      color: 0x3aa8ff,
+      emissive: 0x1e6fd1,
+      emissiveIntensity: 0.7,
+      transparent: true,
+      opacity: 1.0,
+      metalness: 0.4,
+      roughness: 0.15
+    });
+    const drop = new THREE.Mesh(dropGeo, dropMat);
+    const ang = Math.random() * Math.PI * 2;
+    const radialSpeed = 0.60 + Math.random() * 0.45;   // wider drop spread too
+    const downSpeed = 0.85 + Math.random() * 0.45;
+    drop.userData = {
+      kind: 'drop',
+      ang,
+      radialSpeed,
+      downSpeed,
+      progress: Math.random(),
+      plantX: p.x,
+      plantZ: p.z,
+      startY: 0.80,
+      maxLife: 0.6 + Math.random() * 0.2
+    };
+    drop.visible = false;
+    scene.add(drop);
+    sprayItems.push({ type: 'particle', mesh: drop });
+  }
+
+  dropletGroups.push(sprayItems);
+});
+
+// ====== SOIL MOISTURE SENSOR ======
+// Placed in its own dedicated soil bed, AT A DISTANCE from sprinkler row
+// Sensor location: front-right area, separate from the watering plants at z=-4
+const SENSOR_X = 6;
+const SENSOR_Z = 2;
+
+// Dedicated soil bed (raised dirt patch where sensor sits)
+const bedGeo = new THREE.BoxGeometry(2.0, 0.12, 2.0);
+const bedMat = new THREE.MeshStandardMaterial({ color: 0x3a2410, roughness: 0.95 });
+const sensorBed = new THREE.Mesh(bedGeo, bedMat);
+sensorBed.position.set(SENSOR_X, 0.06, SENSOR_Z);
+sensorBed.receiveShadow = true;
+scene.add(sensorBed);
+// Border of the bed (wooden frame)
+const frameMat = new THREE.MeshStandardMaterial({ color: 0x6b3a1a });
+const frameSides = [
+  { sx: 2.0, sy: 0.16, sz: 0.08, x: 0,    z:  1.04 },
+  { sx: 2.0, sy: 0.16, sz: 0.08, x: 0,    z: -1.04 },
+  { sx: 0.08, sy: 0.16, sz: 2.16, x: 1.04, z: 0 },
+  { sx: 0.08, sy: 0.16, sz: 2.16, x:-1.04, z: 0 }
+];
+frameSides.forEach(s => {
+  const f = new THREE.Mesh(new THREE.BoxGeometry(s.sx, s.sy, s.sz), frameMat);
+  f.position.set(SENSOR_X + s.x, 0.08, SENSOR_Z + s.z);
+  scene.add(f);
+});
+
+const moisture = new THREE.Group();
+// Probe (two metal prongs)
+const probeMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.2 });
+for (let s of [-0.08, 0.08]) {
+  const probe = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.7, 8), probeMat);
+  probe.position.set(s, -0.35, 0);
+  moisture.add(probe);
+}
+// PCB top
+const mPcb = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.06, 0.15), new THREE.MeshStandardMaterial({ color: 0xc88a3a }));
+mPcb.position.set(0, 0.05, 0);
+moisture.add(mPcb);
+// Body extension up
+const mExt = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.4, 0.06), new THREE.MeshStandardMaterial({ color: 0x1a4a1a }));
+mExt.position.set(0, 0.3, 0);
+moisture.add(mExt);
+
+moisture.position.set(SENSOR_X, 0.6, SENSOR_Z);
+moisture.scale.set(1.4, 1.4, 1.4);
+scene.add(moisture);
+addLabel(moisture, 'Soil Moisture Sensor', '#ffbb6b', 1.2);
+
+// ====== DHT11 SENSOR ======
+const dht = new THREE.Group();
+const dhtBody = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, 0.2), new THREE.MeshStandardMaterial({ color: 0x4a90e2 }));
+dht.add(dhtBody);
+// Grille
+for (let r=0; r<6; r++) {
+  const g = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.05, 0.05), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  g.position.set(0, 0.3 - r*0.1, 0.11);
+  dht.add(g);
+}
+// PCB at bottom
+const dhtPcb = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.08, 0.3), new THREE.MeshStandardMaterial({ color: 0x9b59b6 }));
+dhtPcb.position.set(0, -0.55, 0);
+dht.add(dhtPcb);
+
+// Pole
+const dhtPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.6, 12), new THREE.MeshStandardMaterial({ color: 0x555555 }));
+dhtPole.position.set(4, 1.0, 1);
+scene.add(dhtPole);
+
+dht.position.set(4, 2.0, 1);
+scene.add(dht);
+addLabel(dht, 'DHT11 — Temp/Humidity', '#d7a8ff', 0.9);
+
+// ====== RAIN SENSOR ======
+const rainSensor = new THREE.Group();
+// PCB plate with grid lines (rain detection plate)
+const rainPlate = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.05, 0.7), new THREE.MeshStandardMaterial({ color: 0xddaa00, metalness: 0.6, roughness: 0.4 }));
+rainSensor.add(rainPlate);
+// Grid lines on plate
+for (let g=-0.3; g<=0.3; g+=0.1) {
+  const line = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.01, 0.015), new THREE.MeshStandardMaterial({ color: 0x884400 }));
+  line.position.set(0, 0.03, g);
+  rainSensor.add(line);
+}
+// Module box
+const rainModule = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.4), new THREE.MeshStandardMaterial({ color: 0x0a3a7a }));
+rainModule.position.set(0, 0.15, -0.6);
+rainSensor.add(rainModule);
+
+// Pole for rain
+const rainPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.2, 12), new THREE.MeshStandardMaterial({ color: 0x555555 }));
+rainPole.position.set(4, 1.3, -2.5);
+scene.add(rainPole);
+
+rainSensor.position.set(4, 2.5, -2.5);
+scene.add(rainSensor);
+addLabel(rainSensor, 'Rain Sensor', '#7fdfff', 0.6);
+
+// ====== WIRES (visual data links) ======
+function makeWire(from, to, color) {
+  const points = [];
+  const segments = 20;
+  for (let i=0; i<=segments; i++) {
+    const t = i/segments;
+    const x = from.x + (to.x - from.x) * t;
+    const z = from.z + (to.z - from.z) * t;
+    // sag for cable look
+    const sag = Math.sin(t * Math.PI) * -0.3;
+    const y = from.y + (to.y - from.y) * t + sag;
+    points.push(new THREE.Vector3(x, y, z));
+  }
+  const curve = new THREE.CatmullRomCurve3(points);
+  const geo = new THREE.TubeGeometry(curve, 30, 0.025, 8, false);
+  const mat = new THREE.MeshStandardMaterial({ color: color });
+  return new THREE.Mesh(geo, mat);
+}
+
+// ESP32 -> Relay (red wire)
+scene.add(makeWire({x:-1.2, y:0.6, z:0}, {x:-3.3, y:0.8, z:0}, 0xd14444));
+// Relay -> Pump (black/blue)
+scene.add(makeWire({x:-4.7, y:0.8, z:0}, {x:-8, y:0.6, z:-2.5}, 0x222222));
+// ESP32 -> Soil Moisture (yellow) — now travels to the separate soil bed
+scene.add(makeWire({x:1.2, y:0.6, z:0.2}, {x:6, y:0.6, z:2}, 0xffd700));
+// ESP32 -> DHT11 (purple)
+scene.add(makeWire({x:1.0, y:0.6, z:0.7}, {x:4, y:1.5, z:1}, 0x9b59b6));
+// ESP32 -> Rain Sensor (cyan)
+scene.add(makeWire({x:0.8, y:0.6, z:-0.7}, {x:4, y:2.0, z:-2.5}, 0x44ddff));
+
+// ====== ANIMATION STATE ======
+let pumpOn = false;
+let pumpToggleTime = 0;
+let lastReading = 0;
+const status = {
+  moisture: 15,   // start very dry so pump triggers immediately for demo
+  temp: 28,
+  humidity: 55,
+  rain: false
+};
+// Force pump ON at startup so spray is visible right away
+pumpOn = true;
+
+// ====== AUTO-WATERING CONTROL THRESHOLDS ======
+const MOISTURE_LOW_THRESHOLD  = 20;   // pump turns ON below this
+const MOISTURE_HIGH_THRESHOLD = 45;   // pump turns OFF at/above this
+
+function updateStatus(dt, elapsed) {
+  // Continuous moisture simulation (per frame, not per tick)
+  // Pump ON: water rises  ~+6 %/sec    (spray adds moisture)
+  // Pump OFF: soil dries   ~-1.2 %/sec  (evaporation)
+  if (pumpOn) {
+    status.moisture = Math.min(100, status.moisture + dt * 6.0);
+  } else {
+    status.moisture = Math.max(0, status.moisture - dt * 1.2);
+  }
+
+  // Update temp / humidity every 1.5s (rain stays MANUAL only — toggle button)
+  if (elapsed - lastReading > 1.5) {
+    status.temp = 26 + Math.sin(elapsed * 0.1) * 4 + (Math.random()-0.5);
+    status.humidity = 50 + Math.cos(elapsed * 0.08) * 15 + (Math.random()-0.5)*3;
+    lastReading = elapsed;
+  }
+
+  // ====== HYSTERESIS PUMP LOGIC ======
+  // OFF state: turn ON when moisture < 20 (skip ONLY if it is actually raining)
+  // ON state:  turn OFF when moisture >= 45 (or if it starts raining)
+  // SAFETY: if moisture <= 5%, force pump ON regardless of rain — plants would die otherwise.
+  if (status.moisture <= 5) {
+    if (!pumpOn) {
+      pumpOn = true;
+      pumpToggleTime = elapsed;
+    }
+  } else if (!pumpOn) {
+    if (status.moisture < MOISTURE_LOW_THRESHOLD && !status.rain) {
+      pumpOn = true;
+      pumpToggleTime = elapsed;
+    }
+  } else {
+    if (status.moisture >= MOISTURE_HIGH_THRESHOLD || status.rain) {
+      pumpOn = false;
+      pumpToggleTime = elapsed;
+    }
+  }
+
+  // UI update every frame so user sees smooth change
+  document.getElementById('moisture').textContent = status.moisture.toFixed(0) + '%';
+  document.getElementById('temp').textContent = status.temp.toFixed(1) + '°C';
+  document.getElementById('humidity').textContent = status.humidity.toFixed(0) + '%';
+  document.getElementById('rain').textContent = status.rain ? 'YES' : 'No';
+  document.getElementById('pump').textContent = pumpOn
+    ? 'ON ▶  (spraying)'
+    : 'OFF';
+  document.getElementById('pump').style.color = pumpOn ? '#7fff7f' : '#7fdfff';
+
+  // Color-code the moisture value based on thresholds
+  const mEl = document.getElementById('moisture');
+  if (status.moisture < MOISTURE_LOW_THRESHOLD)        mEl.style.color = '#ff7766'; // dry — red
+  else if (status.moisture >= MOISTURE_HIGH_THRESHOLD) mEl.style.color = '#7fff7f'; // wet — green
+  else                                                  mEl.style.color = '#ffd76b'; // mid — amber
+}
+
+// ====== MAIN ANIMATION LOOP ======
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  const elapsed = clock.getElapsedTime();
+
+  updateStatus(dt, elapsed);
+
+  // ESP32 LED pulse
+  led.material.emissiveIntensity = 0.7 + Math.sin(elapsed * 4) * 0.3;
+
+  // Relay LED — green when pump ON
+  if (pumpOn) {
+    relayLed.material.color.setHex(0x44ff44);
+    relayLed.material.emissive.setHex(0x44ff44);
+    relayLed.material.emissiveIntensity = 0.8 + Math.sin(elapsed * 6) * 0.2;
+  } else {
+    relayLed.material.color.setHex(0x884444);
+    relayLed.material.emissive.setHex(0x440000);
+    relayLed.material.emissiveIntensity = 0.2;
+  }
+
+  // Pump rotation when on
+  if (pumpOn) {
+    pump.rotation.y += dt * 6;
+  }
+
+  // Mist nozzles auto-rotate 360° (always rotating to show off the heads,
+  // faster when pump is ON for emphasis)
+  mistNozzles.forEach((noz, i) => {
+    const speed = pumpOn ? 2.0 : 0.6;        // rad/sec
+    noz.rotation.y += dt * speed;
+  });
+
+  // Spray coverage radius rings — pulse cyan when pump ON, dim when OFF
+  radiusIndicators.forEach(ind => {
+    if (pumpOn) {
+      ind.mesh.material.opacity = ind.baseOpacity + Math.sin(elapsed * 4) * 0.15;
+      ind.mesh.material.color.setHex(0x00ffff);
+    } else {
+      ind.mesh.material.opacity = ind.baseOpacity * 0.35;
+      ind.mesh.material.color.setHex(0x4488aa);
+    }
+  });
+
+  // Mist + water spray animation
+  dropletGroups.forEach(items => {
+    items.forEach(item => {
+      if (item.type === 'cone') {
+        // Pulsing translucent spray cone
+        if (pumpOn) {
+          item.mesh.visible = true;
+          const base = item.mesh.material.color.getHex() === 0xffffff ? 0.30 : 0.22;
+          item.mesh.material.opacity = base + Math.sin(elapsed * 10) * 0.08;
+          // Slight rotation for animated feel
+          item.mesh.rotation.y += dt * 0.6;
+        } else {
+          item.mesh.visible = false;
+        }
+        return;
+      }
+
+      // Particle (mist or water drop)
+      const particle = item.mesh;
+      const ud = particle.userData;
+      if (pumpOn) {
+        particle.visible = true;
+        ud.progress += dt / ud.maxLife;
+        if (ud.progress >= 1) ud.progress = 0;       // recycle
+        const t = ud.progress;
+        const radius = t * ud.radialSpeed;
+        particle.position.x = ud.plantX + Math.cos(ud.ang) * radius;
+        particle.position.z = ud.plantZ + Math.sin(ud.ang) * radius;
+        particle.position.y = ud.startY - t * ud.downSpeed;
+
+        // Fade only at the very end so particles stay visible longer
+        if (t < 0.7) {
+          particle.material.opacity = ud.kind === 'drop' ? 1.0 : 0.95;
+        } else {
+          const fade = (1 - t) / 0.3;
+          particle.material.opacity = (ud.kind === 'drop' ? 1.0 : 0.95) * fade;
+        }
+      } else {
+        particle.visible = false;
+      }
+    });
+  });
+
+  // Rain effect (subtle)
+  // (Skipped to keep scene clean — rain status shown on UI)
+
+  // Slight scene rotation for showcase (very subtle)
+  // disabled — user controls camera
+
+  controls.update();
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+}
+
+// Manual rain toggle button
+document.getElementById('rainBtn').addEventListener('click', () => {
+  status.rain = !status.rain;
+  const btn = document.getElementById('rainBtn');
+  btn.classList.toggle('active', status.rain);
+  btn.textContent = status.rain ? '🌧️ Rain ON (click to stop)' : '🌧️ Simulate Rain';
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  labelRenderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+</script>
+</body>
+</html>
